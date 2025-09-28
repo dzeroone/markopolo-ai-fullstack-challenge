@@ -1,103 +1,259 @@
-import Image from "next/image";
+'use client'
+
+import DropdownSelect from "@/components/dropdown-select";
+import EditableInput from "@/components/editable-input";
+import { GoogleAdsIcon, GoogleTagManagerIcon, MetaIcon, ShopifyIcon } from "@/components/icons";
+import MarkdownContainer from "@/components/markdown-container";
+import { RequestError, ServerError } from "@/lib/errors";
+import { cn } from "@/lib/utils";
+import { EventStreamContentType, fetchEventSource } from "@microsoft/fetch-event-source";
+import { AntennaIcon, AtSignIcon, CodeIcon, FacebookIcon, GlobeIcon, MailIcon, MessageCircleIcon, MicIcon } from "lucide-react";
+import { FormEvent, useCallback, useRef, useState } from "react";
+
+const ALL_SOURCES = [
+  {
+    title: "Google tag manager",
+    icon: GoogleTagManagerIcon
+  },{
+    title: "Facebook Pixel",
+    icon: MetaIcon
+  },{
+    title: "Google Ads Tag",
+    icon: GoogleAdsIcon
+  },{
+    title: "Facebook Page",
+    icon: FacebookIcon
+  },{
+    title: "Website",
+    icon: GlobeIcon
+  },{
+    title: "Shopify",
+    icon: ShopifyIcon
+  },
+]
+const ALL_CHANNELS = [
+  {
+    title: "Email",
+    icon: AtSignIcon
+  },{
+    title: "SMS",
+    icon: MailIcon
+  },{
+    title: "Messenger",
+    icon: MessageCircleIcon
+  },{
+    title: "WhatsApp",
+    icon: GlobeIcon
+  },{
+    title: "Voice",
+    icon: MicIcon
+  },
+]
+
+type Message = {
+  sender: string
+  text: string
+}
 
 export default function Home() {
-  return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+  const [selectedSources, setSelectedSources] = useState<number[]>([]);
+  const [selectedChannels, setSelectedChannels] = useState<number[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState('');
+  const [isStreaming, setIsStreaming] = useState(false);
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+  const formRef = useRef<HTMLFormElement>(null)
+  const messageContainerRef = useRef<HTMLDivElement>(null)
+
+  const scrollToBottom = useCallback(() => {
+    window?.scrollTo({
+      behavior: 'smooth',
+      top: messageContainerRef.current?.scrollHeight
+    })
+  }, [])
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!input.trim() || isStreaming) return;
+
+    setIsStreaming(true)
+    // 1. Add User Message
+    const userMessage = input;
+    setMessages(prev => [...prev, { sender: 'user', text: userMessage }]);
+    setInput('');
+
+    // 2. Add System Thinking Message
+    const thinkingMessage = {
+      sender: 'system',
+      text: `Analyzing user sources from ${selectedSources.map(si => ALL_SOURCES[si].title).join(', ')}...\n\n`,
+    };
+    setMessages(prev => [...prev, thinkingMessage]);
+
+    try {
+      await fetchEventSource('/api/invoke-ai', {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          sources: selectedSources.map(sourceIndex => ALL_SOURCES[sourceIndex].title),
+          channels: selectedChannels.map(channelIndex => ALL_CHANNELS[channelIndex].title),
+          userPrompt: input
+        }),
+        async onopen(response) {
+          if (response.ok && response.headers.get('content-type') === EventStreamContentType) {
+            return; // everything's good
+          } else if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+            // client-side errors are usually non-retriable:
+            throw new RequestError();
+          } else {
+            throw new ServerError();
+          }
+        },
+        onmessage(msg) {
+          // if the server emits an error message, throw an exception
+          // so it gets handled by the onerror callback below:
+          // if (msg.event === 'FatalError') {
+          //     throw new FatalError(msg.data);
+          // }
+
+          setMessages(messages => {
+            const message = msg.data
+            
+            const newMessages = [...messages]
+            const lastMessage = newMessages[newMessages.length - 1]
+            newMessages[newMessages.length - 1] = {
+              ...lastMessage,
+              text: lastMessage.text+message + '\n'
+            }
+
+            // lastMessage.text += message
+            return newMessages
+          })
+
+          scrollToBottom()
+        },
+        onclose() {
+          // if the server closes the connection unexpectedly, retry:
+          // throw new RetriableError();
+        },
+        onerror(err) {
+          throw err; // rethrow to stop the operation
+          // if (err instanceof RequestError) {
+          //   throw err; // rethrow to stop the operation
+          // } else {
+          //     // do nothing to automatically retry. You can also
+          //     // return a specific retry interval here.
+          // }
+        }
+      });
+    }catch(e) {
+      console.error(e)
+    }finally {
+      setIsStreaming(false)
+    }
+  };
+
+  return (
+    <div className="p-6 pb-0 h-screen text-gray-800">
+      <div className="mx-auto size-full max-w-screen-md px-md md:px-lg">
+        <div className="h-full flex flex-col">
+          {messages.length ? (
+            <div className="flex flex-col flex-1">
+              {/* Message Area */}
+              <div ref={messageContainerRef} className="flex-1 overflow-y-auto pb-[calc(var(--spacing)*40)] space-y-4">
+                {messages.map((msg, index) => (
+                  <div
+                    key={index}
+                    className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className={`max-w-4xl p-3 rounded-xl shadow ${
+                        msg.sender === 'user'
+                          ? 'bg-blue-600 text-white rounded-br-none'
+                          : 'bg-white text-gray-800 rounded-tl-none border border-gray-200 whitespace-pre-wrap'
+                      }`} 
+                    ><MarkdownContainer onRenderCompleted={scrollToBottom}>{msg.text}</MarkdownContainer></div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Input Area */}
+          <div className={cn("grow w-full max-w-screen-md px-md md:px-lg mx-auto flex flex-col justify-center bg-white", messages.length && "fixed bottom-4")}>
+            <div className="p-4 border rounded relative">
+              {!messages.length ? (
+                <div className="absolute bottom-full mb-10 left-1/2 -translate-x-1/2"><span className="text-5xl">Markopolo</span></div>
+              ) : null}
+              <div>
+                <form ref={formRef} onSubmit={handleSubmit} className="max-w-4xl mx-auto">
+                  <EditableInput
+                    value={input}
+                    onValueChange={(v) => {
+                      setInput(v)
+                    }}
+                    onKeyDown={e => {
+                      if((e.key === "Enter") && !e.shiftKey) {
+                        e.preventDefault()
+                        formRef.current?.requestSubmit()
+                      }
+                    }}
+                    placeholder="Ask anything"
+                    className="min-h-16"
+                    disabled={isStreaming}
+                  />
+                </form>
+              </div>
+              <div className="flex flex-row justify-between items-center">
+                <div>
+                  <span className="text-sm text-muted-foreground">&copy; najmul.hosain@ongshok.com</span>
+                </div>
+                <div className="flex">
+                  <DropdownSelect
+                    title="Sources"
+                    items={ALL_SOURCES}
+                    value={selectedSources}
+                    emptyIcon={<CodeIcon />}
+                    onSelect={(e, index) => { 
+                      e.preventDefault()
+                      let activeIndex = selectedSources.indexOf(index)
+                      if(activeIndex > -1) {
+                        setSelectedSources(state => {
+                          let newState = [...state]
+                          newState.splice(activeIndex, 1)
+                          return newState
+                        })
+                      }else{
+                        setSelectedSources(state => [...state, index])
+                      }
+                    }}
+                  />
+                  <DropdownSelect
+                    title="Channels"
+                    items={ALL_CHANNELS}
+                    value={selectedChannels}
+                    emptyIcon={<AntennaIcon />}
+                    onSelect={(e, index) => { 
+                      e.preventDefault()
+                      let activeIndex = selectedChannels.indexOf(index)
+                      if(activeIndex > -1) {
+                        setSelectedChannels(state => {
+                          let newState = [...state]
+                          newState.splice(activeIndex, 1)
+                          return newState
+                        })
+                      }else{
+                        setSelectedChannels(state => [...state, index])
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
+      </div>
     </div>
-  );
+  )
 }
